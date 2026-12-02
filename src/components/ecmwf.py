@@ -21,6 +21,8 @@ class EcmwfDomain:
         "aifs025_ensemble": ("aifs-ens", "0p25", "enfo", "AIFS Ensemble"),
         "ifs025": ("ifs", "0p25", "oper", "IFS Deterministic"),
         "ifs025_ensemble": ("ifs", "0p25", "enfo", "IFS Ensemble"),
+        "ifs04": ("", "0p4-beta", "oper", "IFS 0.4deg Historical/Beta Deterministic"),
+        "ifs04_ensemble": ("", "0p4-beta", "enfo", "IFS 0.4deg Historical/Beta Ensemble"),
         "wam025": ("ifs", "0p25", "wave", "IFS Wave Deterministic"),
         "wam025_ensemble": ("ifs", "0p25", "waef", "IFS Wave Ensemble"),
     }
@@ -56,7 +58,7 @@ class EcmwfDomain:
         stream = self.base_stream
 
         # 06z and 18z use short cut-off streams for deterministic and wave
-        if self.name in ("ifs025", "wam025") and run_time.hour in (6, 18):
+        if self.name in ("ifs025", "ifs04", "wam025") and run_time.hour in (6, 18):
             if stream == "oper":
                 stream = "scda"
             elif stream == "wave":
@@ -68,7 +70,9 @@ class EcmwfDomain:
             ftype = "fc"
 
         filename = f"{yyyymmdd}{hh}0000-{step}h-{stream}-{ftype}.grib2"
-        return [f"{base_url}/{yyyymmdd}/{hh}z/{self.system}/{self.resolution}/{stream}/{filename}"]
+        if self.system:
+            return [f"{base_url}/{yyyymmdd}/{hh}z/{self.system}/{self.resolution}/{stream}/{filename}"]
+        return [f"{base_url}/{yyyymmdd}/{hh}z/{self.resolution}/{stream}/{filename}"]
 
 
 class ECMWFDownloader(BaseDownloader):

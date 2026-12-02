@@ -6,17 +6,53 @@ import argparse
 import datetime as dt
 import logging
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
-from src.components.arpege import ARPEGEDownloader
-from src.components.ecmwf import ECMWFDownloader
-from src.components.gfs import GFSDownloader
-from src.components.icon import ICONDownloader
-from src.config import run_pipeline
+from src.components.arpege import DOMAINS as METEOFRANCE_DOMAINS
+from src.components.bom import BOM_DOMAINS
+from src.components.eccc import ECCC_DOMAINS
+from src.components.ecmwf import EcmwfDomain
+from src.components.era5 import ERA5_DATASETS
+from src.components.gfs import DOMAINS as NOAA_DOMAINS
+from src.components.icon import ICON_DOMAINS
+from src.components.jma import JMA_DOMAINS
+from src.components.metno import METNO_DOMAINS
+from src.config import JobConfig, PipelineConfig, execute_job, run_pipeline
 from src.logger import configure_logging, get_logger
 from src.processing import extract_point_timeseries, grib_to_netcdf
 
 logger = get_logger()
+
+SUPPORTED_MODELS = (
+    "gfs",
+    "noaa",
+    "ecmwf",
+    "icon",
+    "dwd",
+    "arpege",
+    "arome",
+    "meteofrance",
+    "eccc",
+    "metno",
+    "jma",
+    "bom",
+    "era5",
+)
+
+
+def get_model_catalog() -> Dict[str, List[str]]:
+    """Return a catalog mapping each provider key to its supported domains."""
+    return {
+        "gfs / noaa": list(NOAA_DOMAINS),
+        "ecmwf": list(EcmwfDomain.CONFIG.keys()),
+        "icon / dwd": list(ICON_DOMAINS.keys()),
+        "arpege / arome / meteofrance": list(METEOFRANCE_DOMAINS.keys()),
+        "eccc": list(ECCC_DOMAINS.keys()),
+        "metno": list(METNO_DOMAINS.keys()),
+        "jma": list(JMA_DOMAINS.keys()),
+        "bom": list(BOM_DOMAINS.keys()),
+        "era5": list(ERA5_DATASETS.keys()),
+    }
 
 
 def _parse_run_arg(value: Optional[str]) -> Optional[dt.datetime]:
@@ -31,7 +67,7 @@ def _parse_run_arg(value: Optional[str]) -> Optional[dt.datetime]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mto-nwp",
-        description="Unified NWP GRIB2 downloader and post-processor (GFS, ECMWF, ICON, ARPEGE).",
+        description="Unified NWP & Reanalysis downloader and post-processor CLI.",
     )
     parser.add_argument("--log-dir", type=Path, default=Path("./logs"), help="Directory for log files.")
     parser.add_argument("--no-log-file", action="store_true", help="Disable writing logs to disk.")
@@ -39,21 +75,34 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    # list-models subcommand
+    subparsers.add_parser("list-models", help="List all supported providers and model domains.")
+
     # download subcommand
-    dl = subparsers.add_parser("download", help="Download NWP GRIB2 data for a model.")
-    dl.add_argument("model", choices=["gfs", "ecmwf", "icon", "arpege"], help="NWP model provider.")
-    dl.add_argument("--domain", type=str, default=None, help="Model domain (e.g. gfs025, ifs025, icon-eu, arpege_world).")
+    dl = subparsers.add_parser("download", help="Download NWP or reanalysis data for a model.")
+    dl.add_argument("model", choices=SUPPORTED_MODELS, help="Model provider.")
+    dl.add_argument("--domain", type=str, default=None, help="Provider domain (run 'mto-nwp list-models' to see all).")
     dl.add_argument("--output-dir", type=Path, default=None, help="Output directory (defaults to weather_data/<model>).")
-    dl.add_argument("--run", type=str, default=None, help="UTC run time in ISO-8601 format (e.g. 2026-04-02T00:00Z).")
+    dl.add_argument("--run", type=str, default=None, help="UTC run time in ISO-8601 format (e.g. 2026-12-02T00:00Z).")
     dl.add_argument("--max-hour", type=int, default=None, help="Maximum forecast hour/step.")
-    dl.add_argument("--variables", nargs="+", default=None, help="Variables to select (ICON names, GFS .idx patterns, or ECMWF params).")
-    dl.add_argument("--steps", nargs="+", type=int, default=None, help="Explicit forecast steps (used by ICON).")
-    dl.add_argument("--packages", nargs="+", default=["SP1"], help="ARPEGE packages (default: SP1).")
-    dl.add_argument("--members", nargs="+", type=int, default=None, help="Ensemble member indices (GFS/GEFS).")
-    dl.add_argument("--bbox", nargs=4, type=float, metavar=("MIN_LON", "MAX_LON", "MAX_LAT", "MIN_LAT"), default=None, help="Bounding box for NOMADS GFS subsetting.")
-    dl.add_argument("--aws", action="store_true", help="Force AWS S3 archive source (GFS).")
-    dl.add_argument("--level-type", type=str, default="single-level", help="ICON level type (default: single-level).")
-    dl.add_argument("--level", type=int, default=None, help="Optional ICON vertical level.")
+    dl.add_argument("--variables", nargs="+", default=None, help="Variables/parameters to select.")
+    dl.add_argument("--steps", nargs="+", type=int, default=None, help="Explicit forecast steps (ICON, ECCC, JMA).")
+    dl.add_argument("--packages", nargs="+", default=None, help="Météo-France ARPEGE/AROME packages (e.g. SP1 HP1).")
+    dl.add_argument("--members", nargs="+", type=int, default=None, help="Ensemble member indices (NOAA GEFS).")
+    dl.add_argument("--bbox", nargs=4, type=float, metavar=("MIN_LON", "MAX_LON", "MAX_LAT", "MIN_LAT"), default=None, help="Bounding box for NOMADS GFS, MET Norway NCSS, or ERA5.")
+    dl.add_argument("--aws", action="store_true", help="Force AWS S3 archive source (NOAA).")
+    dl.add_argument("--level-type", type=str, default="single-level", help="DWD ICON level type (default: single-level).")
+    dl.add_argument("--level", type=int, default=None, help="Optional DWD ICON vertical level.")
+    dl.add_argument("--level-group", type=str, default=None, help="Optional level group (NOAA AIGFS/RRFS/NBM or JMA MSM).")
+    dl.add_argument("--lat", type=float, default=None, help="Target latitude (BOM Open-Meteo).")
+    dl.add_argument("--lon", type=float, default=None, help="Target longitude (BOM Open-Meteo).")
+    dl.add_argument("--forecast-days", type=int, default=7, help="Forecast days (BOM Open-Meteo, default: 7).")
+    dl.add_argument("--source", type=str, default="open-meteo", help="Source backend (BOM: open-meteo or bom_official).")
+    dl.add_argument("--dates", nargs="+", default=None, help="ISO dates YYYY-MM-DD (ERA5).")
+    dl.add_argument("--hours", nargs="+", default=None, help="Hours HH:MM (ERA5).")
+    dl.add_argument("--pressure-levels", nargs="+", default=None, help="Pressure levels in hPa (ERA5 pressure).")
+    dl.add_argument("--data-format", choices=["netcdf", "grib"], default="netcdf", help="Output format for ERA5 (default: netcdf).")
+    dl.add_argument("--to-netcdf", type=Path, default=None, help="Convert downloaded GRIB2 files directly to NetCDF4.")
     dl.add_argument("--workers", type=int, default=4, help="Concurrent download workers (default: 4).")
     dl.add_argument("--overwrite", action="store_true", help="Overwrite existing files.")
     dl.add_argument("--verify-run", action="store_true", help="Probe server with HEAD to confirm latest run availability.")
@@ -89,55 +138,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         to_file=not args.no_log_file,
     )
 
+    if args.command == "list-models":
+        catalog = get_model_catalog()
+        for provider, domains in catalog.items():
+            print(f"{provider}: {', '.join(domains)}")
+        return 0
+
     if args.command == "download":
-        out_dir = args.output_dir or (Path("weather_data") / args.model)
-        run_dt = _parse_run_arg(args.run)
-        bbox = tuple(args.bbox) if args.bbox else None
-
-        if args.model == "gfs":
-            dl_gfs = GFSDownloader(domain=args.domain or "gfs025", output_dir=out_dir, max_workers=args.workers)
-            summary = dl_gfs.download(
-                run=run_dt,
-                max_forecast_hour=args.max_hour,
-                use_aws=args.aws,
-                members=args.members,
-                variables=args.variables,
-                bbox=bbox,
-                overwrite=args.overwrite,
-                verify_run=args.verify_run,
-            )
-        elif args.model == "ecmwf":
-            dl_ec = ECMWFDownloader(domain=args.domain or "ifs025", output_dir=out_dir, max_workers=args.workers)
-            summary = dl_ec.download(
-                run=run_dt,
-                max_forecast_hour=args.max_hour,
-                variables=args.variables,
-                overwrite=args.overwrite,
-                verify_run=args.verify_run,
-            )
-        elif args.model == "icon":
-            dl_ic = ICONDownloader(output_dir=out_dir, domain=args.domain or "icon-eu", max_workers=args.workers)
-            variables = args.variables or ["t_2m", "u_10m", "v_10m", "tot_prec", "pmsl"]
-            steps = args.steps if args.steps is not None else [0, 1, 2, 3]
-            summary = dl_ic.download(
-                variables=variables,
-                steps=steps,
-                run=run_dt,
-                level_type=args.level_type,
-                level=args.level,
-                overwrite=args.overwrite,
-                verify_run=args.verify_run,
-            )
-        else:
-            dl_ar = ARPEGEDownloader(domain=args.domain or "arpege_world", output_dir=out_dir, max_workers=args.workers)
-            summary = dl_ar.download(
-                run=run_dt,
-                max_forecast_hour=args.max_hour,
-                packages=args.packages,
-                overwrite=args.overwrite,
-                verify_run=args.verify_run,
-            )
-
+        defaults = PipelineConfig(max_workers=args.workers, verify_run=args.verify_run)
+        job = JobConfig(
+            model=args.model,
+            domain=args.domain,
+            output_dir=args.output_dir,
+            run=_parse_run_arg(args.run),
+            max_forecast_hour=args.max_hour,
+            variables=args.variables,
+            steps=args.steps,
+            packages=args.packages,
+            members=args.members,
+            use_aws=args.aws,
+            bbox=tuple(args.bbox) if args.bbox else None,
+            level_type=args.level_type,
+            level=args.level,
+            level_group=args.level_group,
+            lat=args.lat,
+            lon=args.lon,
+            forecast_days=args.forecast_days,
+            source=args.source,
+            dates=args.dates,
+            hours=args.hours,
+            pressure_levels=args.pressure_levels,
+            data_format=args.data_format,
+            overwrite=args.overwrite,
+            verify_run=args.verify_run,
+            max_workers=args.workers,
+            to_netcdf=args.to_netcdf,
+        )
+        summary = execute_job(job, defaults)
         logger.info(
             f"Completed: {len(summary.downloaded)} downloaded, "
             f"{len(summary.skipped)} skipped, {len(summary.failed)} failed."
@@ -146,8 +183,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command == "run-config":
         summaries = run_pipeline(args.config_path)
-        all_ok = all(s.ok for s in summaries)
-        return 0 if all_ok else 1
+        return 0 if all(s.ok for s in summaries) else 1
 
     if args.command == "convert":
         bbox = tuple(args.bbox) if args.bbox else None

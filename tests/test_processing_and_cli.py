@@ -90,21 +90,41 @@ model = "gfs"
 domain = "gfs025"
 max_forecast_hour = 3
 use_aws = true
+
+[[jobs]]
+model = "eccc"
+domain = "gdps"
+max_forecast_hour = 6
 """,
             encoding="utf-8",
         )
         cfg = load_config(cfg_file)
-        assert len(cfg.jobs) == 1
-        assert cfg.jobs[0].model == "gfs"
+        assert len(cfg.jobs) == 2
 
-        with patch("src.config.GFSDownloader.download") as mock_dl:
-            mock_dl.return_value = DownloadSummary(downloaded=[tmp_path / "f000"])
+        with (
+            patch("src.config.GFSDownloader.download") as mock_gfs,
+            patch("src.config.ECCCDownloader.download") as mock_eccc,
+        ):
+            mock_gfs.return_value = DownloadSummary(downloaded=[tmp_path / "f000"])
+            mock_eccc.return_value = DownloadSummary(downloaded=[tmp_path / "gdps.grib2"])
             summaries = run_pipeline(cfg_file)
-            assert len(summaries) == 1
-            assert summaries[0].ok
-            mock_dl.assert_called_once()
+            assert len(summaries) == 2
+            assert all(s.ok for s in summaries)
+            mock_gfs.assert_called_once()
+            mock_eccc.assert_called_once()
 
-    @patch("src.cli.GFSDownloader.download")
+    def test_cli_list_models(self, capsys):
+        exit_code = cli_main(["--no-log-file", "list-models"])
+        assert exit_code == 0
+        captured = capsys.readouterr().out
+        assert "gfs025" in captured
+        assert "icon-d2" in captured
+        assert "arome_france_001" in captured
+        assert "gdps" in captured
+        assert "meps" in captured
+        assert "era5_single" in captured
+
+    @patch("src.config.GFSDownloader.download")
     def test_cli_download_gfs(self, mock_dl, tmp_path):
         mock_dl.return_value = DownloadSummary(downloaded=[tmp_path / "f000"])
         exit_code = cli_main(
@@ -128,3 +148,27 @@ use_aws = true
         kwargs = mock_dl.call_args.kwargs
         assert kwargs["run"] == dt.datetime(2025, 1, 1, 0, 0, 0, tzinfo=dt.timezone.utc)
         assert kwargs["use_aws"] is True
+
+    @patch("src.config.ERA5Downloader.download")
+    def test_cli_download_era5(self, mock_era5, tmp_path):
+        mock_era5.return_value = DownloadSummary(downloaded=[tmp_path / "era5.nc"])
+        exit_code = cli_main(
+            [
+                "--no-log-file",
+                "download",
+                "era5",
+                "--domain",
+                "era5_single",
+                "--output-dir",
+                str(tmp_path),
+                "--dates",
+                "2025-01-01",
+                "--bbox",
+                "25",
+                "46",
+                "43",
+                "35",
+            ]
+        )
+        assert exit_code == 0
+        mock_era5.assert_called_once()

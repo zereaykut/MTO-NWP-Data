@@ -1,4 +1,4 @@
-"""TOML configuration loader and batch pipeline runner."""
+"""TOML configuration loader and unified job execution engine."""
 
 from __future__ import annotations
 
@@ -10,9 +10,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.components.arpege import ARPEGEDownloader
 from src.components.base import DownloadSummary
+from src.components.bom import BOMDownloader
+from src.components.eccc import ECCCDownloader
 from src.components.ecmwf import ECMWFDownloader
+from src.components.era5 import ERA5Downloader
 from src.components.gfs import GFSDownloader
-from src.components.icon import ICONDownloader
+from src.components.icon import ICON_DOMAINS, ICONDownloader
+from src.components.jma import JMADownloader
+from src.components.metno import MetNoDownloader
 from src.logger import get_logger
 from src.processing import grib_to_netcdf
 
@@ -23,7 +28,7 @@ BBox = Tuple[float, float, float, float]
 
 @dataclass
 class JobConfig:
-    """Configuration for a single NWP download job."""
+    """Configuration for a single NWP or reanalysis download job."""
 
     model: str
     domain: Optional[str] = None
@@ -38,6 +43,15 @@ class JobConfig:
     bbox: Optional[BBox] = None
     level_type: str = "single-level"
     level: Optional[int] = None
+    level_group: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    forecast_days: int = 7
+    source: str = "open-meteo"
+    dates: Optional[List[str]] = None
+    hours: Optional[List[str]] = None
+    pressure_levels: Optional[List[str]] = None
+    data_format: str = "netcdf"
     overwrite: bool = False
     verify_run: Optional[bool] = None
     max_workers: Optional[int] = None
@@ -57,7 +71,7 @@ class PipelineConfig:
 def _parse_bbox(raw_bbox: Any) -> Optional[BBox]:
     if raw_bbox is None:
         return None
-    if not isinstance(raw_bbox, list) or len(raw_bbox) != 4:
+    if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
         raise ValueError(f"bbox must be [min_lon, max_lon, max_lat, min_lat], got: {raw_bbox}")
     return (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
 
@@ -100,6 +114,15 @@ def load_config(config_path: Path | str) -> PipelineConfig:
                 bbox=_parse_bbox(item.get("bbox")),
                 level_type=str(item.get("level_type", "single-level")),
                 level=item.get("level"),
+                level_group=item.get("level_group"),
+                lat=item.get("lat"),
+                lon=item.get("lon"),
+                forecast_days=int(item.get("forecast_days", 7)),
+                source=str(item.get("source", "open-meteo")),
+                dates=item.get("dates"),
+                hours=item.get("hours"),
+                pressure_levels=[str(p) for p in item["pressure_levels"]] if item.get("pressure_levels") else None,
+                data_format=str(item.get("data_format", "netcdf")),
                 overwrite=bool(item.get("overwrite", False)),
                 verify_run=item.get("verify_run"),
                 max_workers=item.get("max_workers"),
@@ -116,44 +139,50 @@ def load_config(config_path: Path | str) -> PipelineConfig:
 
 
 def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
-    """Execute a single configured download job and optional NetCDF conversion."""
-    target_dir = job.output_dir or (defaults.output_dir / job.model)
+    """Execute a single download job and optional NetCDF conversion."""
+    model = job.model.lower()
+    target_dir = job.output_dir or (defaults.output_dir / model)
     workers = job.max_workers if job.max_workers is not None else defaults.max_workers
     verify = job.verify_run if job.verify_run is not None else defaults.verify_run
 
-    if job.model == "gfs":
-        downloader = GFSDownloader(domain=job.domain or "gfs025", output_dir=target_dir, max_workers=workers)
-        summary = downloader.download(
+    if model in ("gfs", "noaa"):
+        summary = GFSDownloader(
+            domain=job.domain or "gfs025",
+            output_dir=target_dir,
+            max_workers=workers,
+        ).download(
             run=job.run,
             max_forecast_hour=job.max_forecast_hour,
             use_aws=job.use_aws,
             members=job.members,
             variables=job.variables,
             bbox=job.bbox,
+            level_group=job.level_group,
             overwrite=job.overwrite,
             verify_run=verify,
         )
-    elif job.model == "ecmwf":
-        downloader_ec = ECMWFDownloader(
+    elif model == "ecmwf":
+        summary = ECMWFDownloader(
             domain=job.domain or "ifs025",
             output_dir=target_dir,
             max_workers=workers,
-        )
-        summary = downloader_ec.download(
+        ).download(
             run=job.run,
             max_forecast_hour=job.max_forecast_hour,
             variables=job.variables,
             overwrite=job.overwrite,
             verify_run=verify,
         )
-    elif job.model == "icon":
-        downloader_ic = ICONDownloader(
+    elif model in ("icon", "dwd"):
+        domain = job.domain or "icon-eu"
+        is_wave = ICON_DOMAINS.get(domain, {}).get("kind") == "wave"
+        default_vars = ["mwd", "shww"] if is_wave else ["t_2m", "u_10m", "v_10m", "tot_prec", "pmsl"]
+        summary = ICONDownloader(
             output_dir=target_dir,
-            domain=job.domain or "icon-eu",
+            domain=domain,
             max_workers=workers,
-        )
-        summary = downloader_ic.download(
-            variables=job.variables or ["t_2m", "u_10m", "v_10m", "tot_prec", "pmsl"],
+        ).download(
+            variables=job.variables or default_vars,
             steps=job.steps if job.steps is not None else [0, 1, 2, 3],
             run=job.run,
             level_type=job.level_type,
@@ -161,21 +190,87 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
             overwrite=job.overwrite,
             verify_run=verify,
         )
-    elif job.model == "arpege":
-        downloader_ar = ARPEGEDownloader(
-            domain=job.domain or "arpege_world",
+    elif model in ("arpege", "arome", "meteofrance"):
+        default_domain = "arome_france_0025" if model == "arome" else "arpege_world"
+        summary = ARPEGEDownloader(
+            domain=job.domain or default_domain,
             output_dir=target_dir,
             max_workers=workers,
-        )
-        summary = downloader_ar.download(
+        ).download(
             run=job.run,
             max_forecast_hour=job.max_forecast_hour,
-            packages=tuple(job.packages) if job.packages else ("SP1",),
+            packages=job.packages,
             overwrite=job.overwrite,
             verify_run=verify,
         )
+    elif model == "eccc":
+        summary = ECCCDownloader(
+            domain=job.domain or "gdps",
+            output_dir=target_dir,
+            max_workers=workers,
+        ).download(
+            run=job.run,
+            max_forecast_hour=job.max_forecast_hour,
+            variables=job.variables,
+            steps=job.steps,
+            overwrite=job.overwrite,
+            verify_run=verify,
+        )
+    elif model == "metno":
+        summary = MetNoDownloader(
+            domain=job.domain or "meps",
+            output_dir=target_dir,
+            max_workers=workers,
+        ).download(
+            run=job.run,
+            variables=job.variables,
+            bbox=job.bbox,
+            overwrite=job.overwrite,
+            verify_run=verify,
+        )
+    elif model == "jma":
+        summary = JMADownloader(
+            domain=job.domain or "gsm",
+            output_dir=target_dir,
+            max_workers=workers,
+        ).download(
+            run=job.run,
+            max_forecast_hour=job.max_forecast_hour,
+            steps=job.steps,
+            level_group=job.level_group,
+            overwrite=job.overwrite,
+            verify_run=verify,
+        )
+    elif model == "bom":
+        summary = BOMDownloader(
+            domain=job.domain or "access_g",
+            output_dir=target_dir,
+            source=job.source,
+            max_workers=workers,
+        ).download(
+            lat=-33.8688 if job.lat is None else job.lat,
+            lon=151.2093 if job.lon is None else job.lon,
+            variables=job.variables,
+            forecast_days=job.forecast_days,
+            run=job.run,
+            overwrite=job.overwrite,
+        )
+    elif model == "era5":
+        summary = ERA5Downloader(
+            domain=job.domain or "era5_single",
+            output_dir=target_dir,
+        ).download(
+            run=job.run,
+            dates=job.dates,
+            hours=job.hours,
+            variables=job.variables,
+            pressure_levels=job.pressure_levels,
+            bbox=job.bbox,
+            data_format=job.data_format,
+            overwrite=job.overwrite,
+        )
     else:
-        raise ValueError(f"Unsupported model in config: {job.model}")
+        raise ValueError(f"Unsupported model: {job.model}")
 
     if job.to_netcdf is not None:
         grib_files = summary.downloaded + summary.skipped

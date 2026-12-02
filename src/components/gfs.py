@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NOAA GFS / GEFS / GFS-Wave / NAM / HRRR downloader component."""
+"""NOAA NWP downloader component (GFS, GEFS, GFS-Wave, GDAS, AIGFS, GraphCastGFS, NBM, NAM, RAP, HRRR, RRFS)."""
 
 from __future__ import annotations
 
@@ -16,14 +16,27 @@ logger = get_logger()
 DOMAINS = [
     "gfs013",
     "gfs025",
+    "gfs050",
+    "gfs100",
     "gfs025_ens",
     "gfs05_ens",
     "gfswave025",
     "gfswave016",
     "gfswave025_ens",
+    "gdas025",
+    "aigfs",
+    "graphcastgfs",
+    "nbm_conus",
+    "nbm_ak",
+    "nbm_hi",
+    "nbm_pr",
     "nam_conus",
+    "rap_conus",
     "hrrr_conus",
     "hrrr_conus_15min",
+    "rrfs_conus",
+    "rrfs_ak",
+    "rrfs_hi",
 ]
 
 ENSEMBLE_MEMBER_COUNT: Dict[str, int] = {
@@ -38,14 +51,37 @@ AWS_BUCKETS = {
     "gfs": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/",
     "gefs": "https://noaa-gefs-pds.s3.amazonaws.com/",
     "nam": "https://noaa-nam-pds.s3.amazonaws.com/",
+    "rap": "https://noaa-rap-pds.s3.amazonaws.com/",
     "hrrr": "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/",
+    "nbm": "https://noaa-nbm-grib2-pds.s3.amazonaws.com/",
+    "rrfs": "https://noaa-rrfs-ops-pds.s3.amazonaws.com/",
+    "graphcastgfs": "https://noaa-nws-graphcastgfs-pds.s3.amazonaws.com/",
+    "aigfs": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/aigfs/prod/",
 }
 
 NOMADS_ROOTS = {
     "gfs": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/",
     "gefs": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gens/prod/",
     "nam": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/nam/prod/",
+    "rap": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rap/prod/",
     "hrrr": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/",
+    "nbm": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/blend/prod/",
+    "rrfs": "https://noaa-rrfs-ops-pds.s3.amazonaws.com/",
+    "graphcastgfs": "https://noaa-nws-graphcastgfs-pds.s3.amazonaws.com/",
+    "aigfs": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/aigfs/prod/",
+}
+
+NBM_REGION_CODES = {
+    "nbm_conus": "co",
+    "nbm_ak": "ak",
+    "nbm_hi": "hi",
+    "nbm_pr": "pr",
+}
+
+RRFS_REGION_MAP = {
+    "rrfs_conus": ("3km", "conus"),
+    "rrfs_ak": ("3km", "ak"),
+    "rrfs_hi": ("2p5km", "hi"),
 }
 
 
@@ -61,7 +97,7 @@ def _format_member_code(member: int) -> str:
 
 
 class GFSDownloader(BaseDownloader):
-    """Downloader for NOAA NWP models (GFS, GEFS, GFS-Wave, NAM, HRRR)."""
+    """Downloader for NOAA NWP and AI models (GFS, GEFS, GFS-Wave, GDAS, AIGFS, GraphCastGFS, NBM, NAM, RAP, HRRR, RRFS)."""
 
     def __init__(
         self,
@@ -72,7 +108,7 @@ class GFSDownloader(BaseDownloader):
         max_workers: int = 4,
     ) -> None:
         if domain not in DOMAINS:
-            raise ValueError(f"Unknown GFS domain: {domain}. Valid options: {DOMAINS}")
+            raise ValueError(f"Unknown GFS/NOAA domain: {domain}. Valid options: {DOMAINS}")
         super().__init__(
             output_dir=output_dir,
             timeout=timeout,
@@ -86,12 +122,22 @@ class GFSDownloader(BaseDownloader):
             return "gefs"
         if self.domain == "nam_conus":
             return "nam"
+        if self.domain == "rap_conus":
+            return "rap"
         if self.domain in ("hrrr_conus", "hrrr_conus_15min"):
             return "hrrr"
+        if self.domain in NBM_REGION_CODES:
+            return "nbm"
+        if self.domain in RRFS_REGION_MAP:
+            return "rrfs"
+        if self.domain == "graphcastgfs":
+            return "graphcastgfs"
+        if self.domain == "aigfs":
+            return "aigfs"
         return "gfs"
 
     def _cycle_interval_hours(self) -> int:
-        if self.domain in ("hrrr_conus", "hrrr_conus_15min"):
+        if self.domain in ("hrrr_conus", "hrrr_conus_15min", "rap_conus") or self.domain in NBM_REGION_CODES:
             return 1
         return 6
 
@@ -104,13 +150,18 @@ class GFSDownloader(BaseDownloader):
             "gfswave025_ens",
             "gfs013",
             "gfs025",
+            "gfs050",
+            "gfs100",
             "gfswave025",
             "gfswave016",
+            "gdas025",
+            "aigfs",
+            "graphcastgfs",
         ):
             return floor_to_6h(now_utc - dt.timedelta(hours=4))
-        if self.domain == "nam_conus":
+        if self.domain == "nam_conus" or self.domain in RRFS_REGION_MAP:
             return floor_to_6h(now_utc - dt.timedelta(hours=2))
-        if self.domain in ("hrrr_conus", "hrrr_conus_15min"):
+        if self.domain in ("hrrr_conus", "hrrr_conus_15min", "rap_conus") or self.domain in NBM_REGION_CODES:
             return (now_utc - dt.timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
         raise ValueError(f"Unknown domain for last_run: {self.domain}")
 
@@ -141,11 +192,25 @@ class GFSDownloader(BaseDownloader):
         if self.domain in ("gfs025_ens", "gfswave025_ens"):
             return list(range(0, 241, 3))
 
-        if self.domain in ("gfs013", "gfs025", "gfswave025", "gfswave016"):
+        if self.domain in ("gfs013", "gfs025", "gfs050", "gfs100", "gfswave025", "gfswave016"):
             return list(range(0, 120, 1)) + list(range(120, 385, 3))
+
+        if self.domain == "gdas025":
+            return list(range(0, 10, 3))
+
+        if self.domain in ("aigfs", "graphcastgfs"):
+            return list(range(0, 385, 6))
+
+        if self.domain in NBM_REGION_CODES:
+            return list(range(1, 37, 1)) + list(range(39, 193, 3)) + list(range(198, 265, 6))
 
         if self.domain == "nam_conus":
             return list(range(0, 61))
+
+        if self.domain == "rap_conus":
+            if run_hour % 6 == 3 or run_hour % 12 in (3, 9):
+                return list(range(0, 52))
+            return list(range(0, 22))
 
         if self.domain == "hrrr_conus":
             if run_hour % 6 == 0:
@@ -154,6 +219,9 @@ class GFSDownloader(BaseDownloader):
 
         if self.domain == "hrrr_conus_15min":
             return list(range(0, 19))
+
+        if self.domain in RRFS_REGION_MAP:
+            return list(range(0, 61))
 
         raise ValueError(f"Unknown domain for forecast_hours: {self.domain}")
 
@@ -170,6 +238,7 @@ class GFSDownloader(BaseDownloader):
         use_aws: bool = False,
         bbox: Optional[BBox] = None,
         variables: Optional[Sequence[str]] = None,
+        level_group: Optional[str] = None,
     ) -> List[str]:
         run_dt = ensure_utc(run_dt)
         yyyymmdd = run_dt.strftime("%Y%m%d")
@@ -182,15 +251,16 @@ class GFSDownloader(BaseDownloader):
         family = self._model_family()
         server = AWS_BUCKETS[family] if use_archive else NOMADS_ROOTS[family]
 
-        if self.domain == "gfs025" and bbox is not None and not use_archive:
-            min_lon, max_lon, max_lat, min_lat = bbox
+        if self.domain in ("gfs025", "gfs050", "gfs100") and bbox is not None and not use_archive:
+            res_tag = {"gfs025": "0p25", "gfs050": "0p50", "gfs100": "1p00"}[self.domain]
+            filter_script = f"filter_gfs_{res_tag}.pl"
             params: Dict[str, str] = {
-                "file": f"gfs.t{hh}z.pgrb2.0p25.f{fHHH}",
+                "file": f"gfs.t{hh}z.pgrb2.{res_tag}.f{fHHH}",
                 "subregion": "",
-                "leftlon": str(min_lon),
-                "rightlon": str(max_lon),
-                "toplat": str(max_lat),
-                "bottomlat": str(min_lat),
+                "leftlon": str(bbox[0]),
+                "rightlon": str(bbox[1]),
+                "toplat": str(bbox[2]),
+                "bottomlat": str(bbox[3]),
                 "dir": f"/gfs.{yyyymmdd}/{hh}/atmos",
             }
             if variables:
@@ -202,20 +272,38 @@ class GFSDownloader(BaseDownloader):
             else:
                 params["all_lev"] = "on"
                 params["all_var"] = "on"
-            return [f"https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl?{urlencode(params)}"]
+            return [f"https://nomads.ncep.noaa.gov/cgi-bin/{filter_script}?{urlencode(params)}"]
 
-        path_map = {
+        path_map: Dict[str, str] = {
             "gfs025": f"gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{fHHH}",
+            "gfs050": f"gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p50.f{fHHH}",
+            "gfs100": f"gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.1p00.f{fHHH}",
             "gfs013": f"gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.sfluxgrbf{fHHH}.grib2",
+            "gdas025": f"gdas.{yyyymmdd}/{hh}/atmos/gdas.t{hh}z.pgrb2.0p25.f{fHHH}",
             "gfs025_ens": f"gefs.{yyyymmdd}/{hh}/atmos/pgrb2sp25/ge{mem_code}.t{hh}z.pgrb2s.0p25.f{fHHH}",
             "gfs05_ens": f"gefs.{yyyymmdd}/{hh}/atmos/pgrb2ap5/ge{mem_code}.t{hh}z.pgrb2a.0p50.f{fHHH}",
             "gfswave025": f"gfs.{yyyymmdd}/{hh}/wave/gridded/gfswave.t{hh}z.global.0p25.f{fHHH}.grib2",
             "gfswave016": f"gfs.{yyyymmdd}/{hh}/wave/gridded/gfswave.t{hh}z.global.0p16.f{fHHH}.grib2",
             "gfswave025_ens": f"gefs.{yyyymmdd}/{hh}/wave/gridded/gefs.wave.t{hh}z.{mem_code}.global.0p25.f{fHHH}.grib2",
+            "aigfs": f"aigfs.{yyyymmdd}/{hh}/model/atmos/grib2/aigfs.t{hh}z.{level_group or 'sfc'}.f{fHHH}.grib2",
+            "graphcastgfs": f"graphcastgfs.{yyyymmdd}/{hh}/forecasts_13_levels/graphcastgfs.t{hh}z.pgrb2.0p25.f{fHHH}",
             "nam_conus": f"nam.{yyyymmdd}/nam.t{hh}z.awphys{fHH}.tm00.grib2",
+            "rap_conus": f"rap.{yyyymmdd}/rap.t{hh}z.awp130pgrbf{fHH}.grib2",
             "hrrr_conus": f"hrrr.{yyyymmdd}/conus/hrrr.t{hh}z.wrfsfcf{fHH}.grib2",
             "hrrr_conus_15min": f"hrrr.{yyyymmdd}/conus/hrrr.t{hh}z.wrfsubhf{fHH}.grib2",
         }
+
+        if self.domain in NBM_REGION_CODES:
+            region = NBM_REGION_CODES[self.domain]
+            nbm_group = level_group or "core"
+            rel_path = f"blend.{yyyymmdd}/{hh}/{nbm_group}/blend.t{hh}z.{nbm_group}.f{fHHH}.{region}.grib2"
+            return [f"{server}{rel_path}"]
+
+        if self.domain in RRFS_REGION_MAP:
+            res_tag, region = RRFS_REGION_MAP[self.domain]
+            rrfs_group = level_group or "prslev"
+            rel_path = f"rrfs.{yyyymmdd}/{hh}/rrfs.t{hh}z.{rrfs_group}.{res_tag}.f{fHHH}.{region}.grib2"
+            return [f"{server}{rel_path}"]
 
         return [f"{server}{path_map[self.domain]}"]
 
@@ -227,6 +315,7 @@ class GFSDownloader(BaseDownloader):
         members: Optional[Sequence[int]] = None,
         variables: Optional[Sequence[str]] = None,
         bbox: Optional[BBox] = None,
+        level_group: Optional[str] = None,
         overwrite: bool = False,
         verify_run: bool = False,
         max_workers: Optional[int] = None,
@@ -238,12 +327,13 @@ class GFSDownloader(BaseDownloader):
         When ``variables`` is supplied (and NOMADS bbox filter is not active), NOAA ``.idx``
         files are used for HTTP byte-range partial downloads.
         """
-        if run is None:
-            run_dt = self.detect_latest_run(verify=verify_run, use_aws=use_aws)
-        else:
-            run_dt = ensure_utc(run)
+        run_dt = (
+            self.detect_latest_run(verify=verify_run, use_aws=use_aws)
+            if run is None
+            else ensure_utc(run)
+        )
 
-        logger.info(f"Starting GFS download for domain: {self.domain}, run: {run_dt.isoformat()}")
+        logger.info(f"Starting NOAA download for domain: {self.domain}, run: {run_dt.isoformat()}")
 
         fcst_hrs = self._forecast_hours(run_dt.hour, False)
         if max_forecast_hour is not None:
@@ -259,7 +349,7 @@ class GFSDownloader(BaseDownloader):
             target_members = [0]
 
         use_nomads_filter = (
-            self.domain == "gfs025"
+            self.domain in ("gfs025", "gfs050", "gfs100")
             and bbox is not None
             and not self._should_use_archive(run_dt, use_aws)
         )
@@ -275,10 +365,12 @@ class GFSDownloader(BaseDownloader):
                     use_aws=use_aws,
                     bbox=bbox if use_nomads_filter else None,
                     variables=variables if use_nomads_filter else None,
+                    level_group=level_group,
                 )
                 for url in urls:
                     if use_nomads_filter:
-                        fname = f"gfs.t{run_dt.strftime('%H')}z.pgrb2.0p25.f{fh:03d}.sub.grib2"
+                        res_tag = {"gfs025": "0p25", "gfs050": "0p50", "gfs100": "1p00"}[self.domain]
+                        fname = f"gfs.t{run_dt.strftime('%H')}z.pgrb2.{res_tag}.f{fh:03d}.sub.grib2"
                         index_url = None
                         index_kind = None
                     else:
