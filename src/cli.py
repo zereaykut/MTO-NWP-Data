@@ -19,7 +19,7 @@ from src.components.jma import JMA_DOMAINS
 from src.components.metno import METNO_DOMAINS
 from src.config import JobConfig, PipelineConfig, execute_job, run_pipeline
 from src.logger import configure_logging, get_logger
-from src.processing import extract_point_timeseries, grib_to_netcdf
+from src.processing import extract_point_timeseries, grib_to_netcdf, resolve_netcdf_output_path
 
 logger = get_logger()
 
@@ -102,7 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--hours", nargs="+", default=None, help="Hours HH:MM (ERA5).")
     dl.add_argument("--pressure-levels", nargs="+", default=None, help="Pressure levels in hPa (ERA5 pressure).")
     dl.add_argument("--data-format", choices=["netcdf", "grib"], default="netcdf", help="Output format for ERA5 (default: netcdf).")
-    dl.add_argument("--to-netcdf", type=Path, default=None, help="Convert downloaded GRIB2 files directly to NetCDF4.")
+    dl.add_argument("--netcdf", action="store_true", help="Convert downloaded data to a model-named, timestamped NetCDF4 file.")
+    dl.add_argument("--netcdf-dir", type=Path, default=None, help="Directory for auto-named NetCDF4 output (implies --netcdf).")
+    dl.add_argument("--to-netcdf", type=Path, default=None, help="Explicit NetCDF4 file path or directory for auto-named output.")
     dl.add_argument("--workers", type=int, default=4, help="Concurrent download workers (default: 4).")
     dl.add_argument("--overwrite", action="store_true", help="Overwrite existing files.")
     dl.add_argument("--verify-run", action="store_true", help="Probe server with HEAD to confirm latest run availability.")
@@ -112,9 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("config_path", type=Path, help="Path to TOML configuration file.")
 
     # convert subcommand
-    cv = subparsers.add_parser("convert", help="Convert GRIB2 files into compressed NetCDF4.")
-    cv.add_argument("inputs", nargs="+", type=Path, help="Input GRIB2 file paths.")
-    cv.add_argument("--to-netcdf", type=Path, required=True, help="Output NetCDF4 file path.")
+    cv = subparsers.add_parser("convert", help="Convert GRIB2/NetCDF files into a spatially & temporally aligned NetCDF4 file.")
+    cv.add_argument("inputs", nargs="+", type=Path, help="Input GRIB2 or NetCDF file paths.")
+    cv.add_argument("--to-netcdf", type=Path, default=None, help="Output NetCDF4 file path or directory.")
+    cv.add_argument("--out-dir", type=Path, default=None, help="Directory for auto-named NetCDF4 output when --model is set.")
+    cv.add_argument("--model", type=str, default=None, help="Model name used for cross-platform timestamped naming (e.g. icon, gfs, ecmwf).")
+    cv.add_argument("--domain", type=str, default=None, help="Optional model domain included in auto-generated filename (e.g. icon-eu, gfs025).")
     cv.add_argument("--bbox", nargs=4, type=float, metavar=("MIN_LON", "MAX_LON", "MAX_LAT", "MIN_LAT"), default=None, help="Optional spatial subset.")
 
     # extract-point subcommand
@@ -173,6 +178,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             verify_run=args.verify_run,
             max_workers=args.workers,
             to_netcdf=args.to_netcdf,
+            save_netcdf=args.netcdf,
+            netcdf_dir=args.netcdf_dir,
         )
         summary = execute_job(job, defaults)
         logger.info(
@@ -186,8 +193,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if all(s.ok for s in summaries) else 1
 
     if args.command == "convert":
+        if args.to_netcdf is None and args.model is None:
+            parser.error("convert requires either --to-netcdf or --model")
         bbox = tuple(args.bbox) if args.bbox else None
-        grib_to_netcdf(args.inputs, args.to_netcdf, bbox=bbox)
+        if args.model is not None:
+            out_path = resolve_netcdf_output_path(
+                target=args.to_netcdf if args.to_netcdf is not None else args.out_dir,
+                model=args.model,
+                domain=args.domain,
+                default_dir=args.out_dir or Path("weather_data") / args.model,
+            )
+            grib_to_netcdf(args.inputs, out_path, bbox=bbox, model=args.model, domain=args.domain)
+        else:
+            grib_to_netcdf(args.inputs, args.to_netcdf, bbox=bbox)
         return 0
 
     if args.command == "extract-point":

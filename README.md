@@ -27,7 +27,9 @@ Run `uv run mto-nwp list-models` at any time to inspect the full list of support
   * **ECMWF:** `.index` JSON-lines HTTP byte-range parameter filtering.
   * **MET Norway:** THREDDS NetCDF Subset Service (`ncss`) variable & `bbox` filtering.
 * **Smart Run Detection:** Estimates the latest synoptic run and optionally verifies publication via `HEAD`/`Range` probing with automatic cycle fallback (`--verify-run`).
-* **Post-Processing (`xarray` + `cfgrib` + `netCDF4` + `pandas`):** Combine GRIB2 files into compressed NetCDF4 (with `bbox` subsetting) or extract point forecast time series to CSV.
+* **Post-Processing (`xarray` + `cfgrib` + `netCDF4` + `pandas`):** Combine GRIB2/NetCDF files into compressed NetCDF4 (with `bbox` subsetting for both regular and unstructured icosahedral grids) or extract point forecast time series to CSV.
+  * **Spatial & Temporal Alignment:** Automatically aligns `latitude`/`longitude` (including `0..360` normalization and spatial tile stitching), promotes scalar `step`/`time`/pressure levels, and resolves conflicting scalar level metadata across variables (e.g., ICON, ECCC, ARPEGE).
+  * **Cross-Platform NetCDF4 Naming:** Model-based export writes files as `<model>_<domain>_<YYYYMMDDTHHMMSSZ>.nc` (e.g., `icon_icon-eu_20261202T172552Z.nc`), free of colons or OS-restricted characters so filenames work identically on **Linux, Windows, and macOS**.
 
 ## Installation (`uv`)
 
@@ -37,6 +39,8 @@ This project is managed exclusively with [uv](https://docs.astral.sh/uv/).
 # Install all runtime and dev dependencies (including cdsapi, jupyterlab, pytest)
 uv sync
 ```
+
+> **Note:** Reading raw GRIB2 files via `cfgrib` requires the system `eccodes` shared library (`libeccodes` on Linux/macOS or conda/eccodes on Windows).
 
 ## CLI Usage
 
@@ -77,7 +81,14 @@ uv run mto-nwp download bom --domain access_g --lat -33.87 --lon 151.21 --foreca
 # Copernicus ERA5 (requires ~/.cdsapirc credentials)
 uv run mto-nwp download era5 --domain era5_single --dates 2025-01-01 --bbox 25 46 43 35
 
-# Convert downloaded GRIB2 files to NetCDF4 (bbox: min_lon max_lon max_lat min_lat)
+# Download and immediately export a spatially & temporally aligned NetCDF4 file
+# Auto-generates: weather_data/netcdf/icon_icon-eu_<YYYYMMDDTHHMMSSZ>.nc
+uv run mto-nwp download icon --domain icon-eu --variables t_2m u_10m v_10m pmsl --steps 0 1 2 3 --netcdf --netcdf-dir weather_data/netcdf
+
+# Convert already-downloaded GRIB2 files using model-aware naming (writes <out-dir>/<model>_<domain>_<timestamp>.nc)
+uv run mto-nwp convert weather_data/icon/*.grib2 --model icon --domain icon-eu --out-dir weather_data/netcdf --bbox 25 46 43 35
+
+# Or convert to an explicit NetCDF4 file path
 uv run mto-nwp convert weather_data/gfs/*.pgrb2.0p25.f* --to-netcdf output.nc --bbox 25 46 43 35
 
 # Extract a point forecast time series to CSV
@@ -100,12 +111,23 @@ domain = "gfs025"
 max_forecast_hour = 12
 variables = ["TMP:2 m above ground", "UGRD:10 m above ground", "VGRD:10 m above ground"]
 bbox = [25.0, 46.0, 43.0, 35.0]
+save_netcdf = true
+netcdf_dir = "weather_data/netcdf"
+
+[[jobs]]
+model = "icon"
+domain = "icon-eu"
+steps = [0, 1, 2, 3]
+variables = ["t_2m", "u_10m", "v_10m", "pmsl"]
+save_netcdf = true
+netcdf_dir = "weather_data/netcdf"
 
 [[jobs]]
 model = "ecmwf"
 domain = "ifs025"
 max_forecast_hour = 12
 variables = ["2t", "10u", "10v", "msl"]
+to_netcdf = "weather_data/netcdf"
 
 [[jobs]]
 model = "eccc"

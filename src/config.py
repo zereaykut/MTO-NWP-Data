@@ -19,7 +19,7 @@ from src.components.icon import ICON_DOMAINS, ICONDownloader
 from src.components.jma import JMADownloader
 from src.components.metno import MetNoDownloader
 from src.logger import get_logger
-from src.processing import grib_to_netcdf
+from src.processing import grib_to_netcdf, resolve_netcdf_output_path
 
 logger = get_logger()
 
@@ -56,6 +56,8 @@ class JobConfig:
     verify_run: Optional[bool] = None
     max_workers: Optional[int] = None
     to_netcdf: Optional[Path] = None
+    save_netcdf: bool = False
+    netcdf_dir: Optional[Path] = None
 
 
 @dataclass
@@ -127,6 +129,8 @@ def load_config(config_path: Path | str) -> PipelineConfig:
                 verify_run=item.get("verify_run"),
                 max_workers=item.get("max_workers"),
                 to_netcdf=Path(item["to_netcdf"]) if item.get("to_netcdf") else None,
+                save_netcdf=bool(item.get("save_netcdf", False)),
+                netcdf_dir=Path(item["netcdf_dir"]) if item.get("netcdf_dir") else None,
             )
         )
 
@@ -138,16 +142,38 @@ def load_config(config_path: Path | str) -> PipelineConfig:
     )
 
 
+def _effective_domain(model: str, domain: Optional[str]) -> Optional[str]:
+    if domain:
+        return domain
+    defaults_map = {
+        "gfs": "gfs025",
+        "noaa": "gfs025",
+        "ecmwf": "ifs025",
+        "icon": "icon-eu",
+        "dwd": "icon-eu",
+        "arpege": "arpege_world",
+        "arome": "arome_france_0025",
+        "meteofrance": "arpege_world",
+        "eccc": "gdps",
+        "metno": "meps",
+        "jma": "gsm",
+        "bom": "access_g",
+        "era5": "era5_single",
+    }
+    return defaults_map.get(model)
+
+
 def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
-    """Execute a single download job and optional NetCDF conversion."""
+    """Execute a single download job and optional model-aware NetCDF conversion."""
     model = job.model.lower()
+    domain = _effective_domain(model, job.domain)
     target_dir = job.output_dir or (defaults.output_dir / model)
     workers = job.max_workers if job.max_workers is not None else defaults.max_workers
     verify = job.verify_run if job.verify_run is not None else defaults.verify_run
 
     if model in ("gfs", "noaa"):
         summary = GFSDownloader(
-            domain=job.domain or "gfs025",
+            domain=domain or "gfs025",
             output_dir=target_dir,
             max_workers=workers,
         ).download(
@@ -163,7 +189,7 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
         )
     elif model == "ecmwf":
         summary = ECMWFDownloader(
-            domain=job.domain or "ifs025",
+            domain=domain or "ifs025",
             output_dir=target_dir,
             max_workers=workers,
         ).download(
@@ -174,12 +200,12 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
             verify_run=verify,
         )
     elif model in ("icon", "dwd"):
-        domain = job.domain or "icon-eu"
-        is_wave = ICON_DOMAINS.get(domain, {}).get("kind") == "wave"
+        icon_domain = domain or "icon-eu"
+        is_wave = ICON_DOMAINS.get(icon_domain, {}).get("kind") == "wave"
         default_vars = ["mwd", "shww"] if is_wave else ["t_2m", "u_10m", "v_10m", "tot_prec", "pmsl"]
         summary = ICONDownloader(
             output_dir=target_dir,
-            domain=domain,
+            domain=icon_domain,
             max_workers=workers,
         ).download(
             variables=job.variables or default_vars,
@@ -191,9 +217,8 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
             verify_run=verify,
         )
     elif model in ("arpege", "arome", "meteofrance"):
-        default_domain = "arome_france_0025" if model == "arome" else "arpege_world"
         summary = ARPEGEDownloader(
-            domain=job.domain or default_domain,
+            domain=domain or "arpege_world",
             output_dir=target_dir,
             max_workers=workers,
         ).download(
@@ -205,7 +230,7 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
         )
     elif model == "eccc":
         summary = ECCCDownloader(
-            domain=job.domain or "gdps",
+            domain=domain or "gdps",
             output_dir=target_dir,
             max_workers=workers,
         ).download(
@@ -218,7 +243,7 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
         )
     elif model == "metno":
         summary = MetNoDownloader(
-            domain=job.domain or "meps",
+            domain=domain or "meps",
             output_dir=target_dir,
             max_workers=workers,
         ).download(
@@ -230,7 +255,7 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
         )
     elif model == "jma":
         summary = JMADownloader(
-            domain=job.domain or "gsm",
+            domain=domain or "gsm",
             output_dir=target_dir,
             max_workers=workers,
         ).download(
@@ -243,7 +268,7 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
         )
     elif model == "bom":
         summary = BOMDownloader(
-            domain=job.domain or "access_g",
+            domain=domain or "access_g",
             output_dir=target_dir,
             source=job.source,
             max_workers=workers,
@@ -257,7 +282,7 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
         )
     elif model == "era5":
         summary = ERA5Downloader(
-            domain=job.domain or "era5_single",
+            domain=domain or "era5_single",
             output_dir=target_dir,
         ).download(
             run=job.run,
@@ -272,12 +297,28 @@ def execute_job(job: JobConfig, defaults: PipelineConfig) -> DownloadSummary:
     else:
         raise ValueError(f"Unsupported model: {job.model}")
 
-    if job.to_netcdf is not None:
-        grib_files = summary.downloaded + summary.skipped
-        if grib_files:
-            grib_to_netcdf(grib_files, job.to_netcdf, bbox=job.bbox)
+    should_export_nc = job.save_netcdf or job.netcdf_dir is not None or job.to_netcdf is not None
+    if should_export_nc:
+        gridded_files = [
+            p for p in (summary.downloaded + summary.skipped)
+            if p.suffix.lower() != ".json"
+        ]
+        if gridded_files:
+            nc_target = resolve_netcdf_output_path(
+                target=job.to_netcdf if job.to_netcdf is not None else job.netcdf_dir,
+                model=model,
+                domain=domain,
+                default_dir=target_dir,
+            )
+            grib_to_netcdf(
+                gridded_files,
+                nc_target,
+                bbox=job.bbox,
+                model=model,
+                domain=domain,
+            )
         else:
-            logger.warning(f"Skipping NetCDF conversion for {job.model}: no GRIB2 files available.")
+            logger.warning(f"Skipping NetCDF conversion for {job.model}: no gridded files available.")
 
     return summary
 
