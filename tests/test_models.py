@@ -6,8 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from src.components.arpage import ARPEGEDownloader as LegacyARPEGEDownloader
-from src.components.arpege import ARPEGEDownloader
+from src.components.arpege import ARPEGEDownloader, MeteoFranceDownloader
 from src.components.bom import BOMDownloader
 from src.components.eccc import ECCCDownloader
 from src.components.ecmwf import ECMWFDownloader
@@ -223,8 +222,8 @@ class TestDWDDownloader:
 
 class TestMeteoFranceDownloader:
     @patch("src.components.base.requests.Session")
-    def test_arpege_packages_and_legacy_alias(self, mock_session_cls, tmp_path):
-        assert LegacyARPEGEDownloader is ARPEGEDownloader
+    def test_arpege_packages_and_alias(self, mock_session_cls, tmp_path):
+        assert MeteoFranceDownloader is ARPEGEDownloader
         session = mock_session_cls.return_value
         session.__enter__.return_value = session
         session.get.return_value = _make_mock_response(b"arpege-bytes")

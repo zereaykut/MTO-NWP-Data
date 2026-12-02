@@ -138,7 +138,6 @@ MTO-NWP-Data/
 │       ├── base.py                  # Shared BaseDownloader (retries, atomic writes, concurrency)
 │       ├── grib_index.py            # NOAA .idx and ECMWF .index byte-range parsers
 │       ├── arpege.py                # Météo-France ARPEGE & AROME downloader
-│       ├── arpage.py                # Backwards-compatible alias for arpege.py
 │       ├── bom.py                   # BOM ACCESS-G downloader (Open-Meteo & subscriber)
 │       ├── eccc.py                  # ECCC MSC Datamart downloader (GDPS/RDPS/HRDPS/GEPS)
 │       ├── ecmwf.py                 # ECMWF Open Data downloader (IFS/AIFS/WAM)
